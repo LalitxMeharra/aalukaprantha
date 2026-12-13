@@ -1,1 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KINOX — Cinema, Web Series & Anime</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <script src="https://cdn.dashjs.org/latest/dash.all.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
 
+  <!-- Left Navigation Rail -->
+  <aside class="side-rail">
+    <div class="brand-mark" onclick="loadHomeView()" title="KINOX Home">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="5 3 19 12 5 21 5 3"></polygon>
+        <line x1="19" y1="4" x2="19" y2="20"></line>
+      </svg>
+    </div>
+
+    <button class="rail-btn active" id="nav-home" onclick="loadHomeView()" title="Home">
+      <svg viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z"/></svg>
+      <span>Home</span>
+    </button>
+
+    <button class="rail-btn" id="nav-movies" onclick="loadTabHub(2, 'Movies', 'nav-movies')" title="Movies">
+      <svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M7 3v18M17 3v18M2 9h5M2 15h5M17 9h5M17 15h5"/></svg>
+      <span>Movies</span>
+    </button>
+
+    <button class="rail-btn" id="nav-series" onclick="loadTabHub(5, 'Series', 'nav-series')" title="Web Series & TV">
+      <svg viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M17 2l-5 5-5-5"/></svg>
+      <span>Series</span>
+    </button>
+
+    <button class="rail-btn" id="nav-anime" onclick="loadTabHub(8, 'Anime', 'nav-anime')" title="Anime">
+      <svg viewBox="0 0 24 24"><path d="M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.1-1.01L12 2z"/></svg>
+      <span>Anime</span>
+    </button>
+
+    <div class="rail-spacer"></div>
+    <div class="rail-divider"></div>
+
+    <button class="rail-btn" id="nav-settings" onclick="toggleAppSettings(true)" title="Preferences">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span>Settings</span>
+    </button>
+  </aside>
+
+  <!-- Sticky Topbar -->
+  <header class="topbar">
+    <div class="brand-title" onclick="loadHomeView()">
+      <span class="brand-dot"></span>KINOX<span>.</span>
+    </div>
+
+    <div class="search-wrap" id="searchWrap">
+      <div class="search-bar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="searchInput" type="text" placeholder="Search movies, series, anime, Hindi dub..." autocomplete="off" />
+        <span class="search-kbd">Enter ↵</span>
+      </div>
+      <div class="suggest-dropdown" id="suggestDropdown"></div>
+    </div>
+
+    <div class="top-pill-tag">1080P • MULTI-AUDIO • CC</div>
+  </header>
+
+  <main class="main-wrap">
+    <!-- ==================== 1. HOME & CATEGORY HUB VIEW ==================== -->
+    <section id="view-home" class="view active">
+      <div class="hero-box" id="heroBox">
+        <img class="hero-bg" id="heroBg" src="" alt="" />
+        <div class="hero-grad"></div>
+        <div class="hero-content">
+          <div class="hero-badge" id="heroBadge">● FEATURED PREMIERE</div>
+          <h1 class="hero-title" id="heroTitle">Loading Curated Catalog...</h1>
+          <p class="hero-desc" id="heroDesc">Preparing Trending, Movies, Web Series & Anime...</p>
+          <div class="hero-stats" id="heroStats"></div>
+          <div class="hero-actions">
+            <button class="btn-pill primary" id="heroWatchBtn">▶ Watch Now</button>
+            <button class="btn-pill" id="heroInfoBtn">ⓘ View Details</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="cat-bar" id="catBar"></div>
+
+      <div class="home-layout">
+        <div id="homeFeedColumn">
+          <div id="searchResultsSection" style="display:none;">
+            <div class="sec-head">
+              <h2 class="sec-title" id="searchResultHeading">Search Results</h2>
+              <button class="tool-btn" onclick="clearSearch()">✕ Clear</button>
+            </div>
+            <div class="card-grid" id="searchGrid"></div>
+          </div>
+
+          <div id="defaultHomeRows">
+            <div class="sec-head"><h2 class="sec-title">Trending Now</h2></div>
+            <div class="card-grid" id="gridTrending"></div>
+
+            <div class="sec-head"><h2 class="sec-title">Movies</h2><button class="tool-btn" onclick="loadTabHub(2, 'Movies', 'nav-movies')">View All ›</button></div>
+            <div class="card-grid" id="gridMovies"></div>
+
+            <div class="sec-head"><h2 class="sec-title">Series</h2><button class="tool-btn" onclick="loadTabHub(5, 'Series', 'nav-series')">View All ›</button></div>
+            <div class="card-grid" id="gridSeries"></div>
+
+            <div class="sec-head"><h2 class="sec-title">Anime</h2><button class="tool-btn" onclick="loadTabHub(8, 'Anime', 'nav-anime')">View All ›</button></div>
+            <div class="card-grid" id="gridAnime"></div>
+          </div>
+
+          <div id="tabHubRows" style="display:none;"></div>
+
+          <!-- Dynamic Page Quote Banner -->
+          <div class="quote-banner" id="homeQuoteBanner">
+            <div class="quote-mark">“</div>
+            <div>
+              <div class="quote-text" id="homeQuoteText">Cinema is a matter of what's in the frame and what's out.</div>
+              <div class="quote-author" id="homeQuoteAuthor">— KINOX ARCHIVE</div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="top10-box">
+          <div class="sec-head" style="margin-bottom:10px;">
+            <h3 class="sec-title" style="font-size:15px;" id="top10Heading">Top 10 Right Now</h3>
+          </div>
+          <div id="top10List"></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== 2. INFO / DETAILS VIEW ==================== -->
+    <section id="view-info" class="view">
+      <div class="crumb">
+        <a onclick="loadHomeView()">Home</a> <span>›</span> <span id="infoCrumbTitle">Details</span>
+      </div>
+
+      <div class="info-hero">
+        <img class="info-poster" id="infoPoster" src="" alt="" />
+        <div>
+          <h1 class="info-heading" id="infoTitle"></h1>
+          <div class="info-meta-pills" id="infoMetaPills"></div>
+          <div class="title-quote-box" id="infoQuoteBox"></div>
+          <p class="info-synopsis" id="infoDesc"></p>
+          <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:16px;">
+            <button class="btn-pill primary" id="infoPlayEp1Btn">▶ Play Now</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sec-head"><h2 class="sec-title">Audio Versions & Dubs</h2></div>
+      <div class="watch-order-row" id="infoDubsRow"></div>
+
+      <div id="infoSeriesBlock">
+        <div class="sec-head"><h2 class="sec-title">Seasons & Episodes</h2></div>
+        <div class="cat-bar" id="infoSeasonTabs"></div>
+        <div class="card-grid" id="infoEpGrid"></div>
+      </div>
+
+      <div class="sec-head"><h2 class="sec-title">You Might Also Like</h2></div>
+      <div class="card-grid" id="infoRelatedGrid"></div>
+    </section>
+
+    <!-- ==================== 3. WATCH / CUSTOM CINEMA PLAYER VIEW ==================== -->
+    <section id="view-watch" class="view">
+      <div class="crumb">
+        <a onclick="loadHomeView()">Home</a> <span>›</span>
+        <a id="watchCrumbInfo">Title</a> <span>›</span>
+        <span id="watchCrumbEp">Full HD</span>
+      </div>
+
+      <div class="watch-grid">
+        <div class="watch-player-zone" id="watchPlayerZone">
+          <!-- Custom Built-in Cinema Player (No Chrome Default Bar) -->
+          <div class="kinox-player paused" id="kinoxPlayer">
+            <video id="videoPlayer" playsinline crossorigin="anonymous"></video>
+            <div class="sub-overlay" id="subOverlay"></div>
+
+            <!-- Center Overlay Play / Skip -->
+            <div class="kp-center-overlay" id="kpCenterOverlay">
+              <button class="kp-skip-btn" onclick="seekDelta(-10)">↺ 10s</button>
+              <button class="kp-big-play" id="kpBigPlay" onclick="togglePlayPause()">▶</button>
+              <button class="kp-skip-btn" onclick="seekDelta(10)">10s ↻</button>
+            </div>
+
+            <!-- Custom Glass Bottom Control Bar -->
+            <div class="kp-controls" id="kpControls">
+              <div class="kp-seek-wrap" id="kpSeekWrap">
+                <div class="kp-seek-track">
+                  <div class="kp-seek-buf" id="kpSeekBuf"></div>
+                  <div class="kp-seek-fill" id="kpSeekFill"></div>
+                </div>
+                <div class="kp-seek-thumb" id="kpSeekThumb"></div>
+                <div class="kp-seek-tip" id="kpSeekTip">00:00</div>
+              </div>
+
+              <div class="kp-bar-row">
+                <div class="kp-left">
+                  <button class="kp-btn" id="kpPlayBtn" onclick="togglePlayPause()" title="Play/Pause">▶</button>
+                  <button class="kp-btn" onclick="seekDelta(-10)" title="Rewind 10s">-10s</button>
+                  <button class="kp-btn" onclick="seekDelta(10)" title="Forward 10s">+10s</button>
+                  <button class="kp-btn" id="kpMuteBtn" onclick="toggleMute()" title="Mute">🔊</button>
+                  <input type="range" class="kp-vol" id="kpVolSlider" min="0" max="100" value="100" oninput="setVolume(this.value)" />
+                  <span class="kp-time"><span id="kpCurTime">00:00</span> / <span id="kpDurTime">00:00</span></span>
+                </div>
+
+                <div class="kp-right">
+                  <!-- Direct CC On/Off Button inside Player -->
+                  <button class="kp-btn cc-toggle" id="kpCcBtn" onclick="quickToggleCaptions()" title="Toggle Subtitles (C)">CC</button>
+                  <button class="kp-btn" onclick="toggleSettingsSheet()" title="Player Settings">⚙</button>
+                  <button class="kp-btn" onclick="togglePiP()" title="Picture-in-Picture">⧉</button>
+                  <button class="kp-btn" onclick="toggleFullscreen()" title="Fullscreen (F)">⛶</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Floating Player Settings Sheet -->
+            <div class="player-sheet" id="playerSheet">
+              <div class="sheet-head">
+                <strong>Player Settings</strong>
+                <button class="tool-btn" style="height:24px; padding:0 8px;" onclick="toggleSettingsSheet(false)">✕</button>
+              </div>
+              <div class="sheet-row">
+                <span>Playback Speed</span>
+                <select id="speedSelect" onchange="document.getElementById('videoPlayer').playbackRate = Number(this.value)">
+                  <option value="0.5">0.5x</option>
+                  <option value="0.75">0.75x</option>
+                  <option value="1" selected>Normal (1x)</option>
+                  <option value="1.25">1.25x</option>
+                  <option value="1.5">1.5x</option>
+                  <option value="2">2x</option>
+                </select>
+              </div>
+              <div class="sheet-row">
+                <span>Subtitle Track</span>
+                <select id="captionSelect" onchange="selectCaptionTrack(this.value)">
+                  <option value="-1">Off</option>
+                </select>
+              </div>
+              <div class="sheet-row">
+                <span>Sub Sync</span>
+                <div>
+                  <button class="tool-btn" style="height:24px; padding:0 6px;" onclick="nudgeSub(-0.5)">-0.5s</button>
+                  <span id="subOffsetLabel" style="font-size:11px; margin:0 4px;">0.0s</span>
+                  <button class="tool-btn" style="height:24px; padding:0 6px;" onclick="nudgeSub(0.5)">+0.5s</button>
+                </div>
+              </div>
+              <div class="sheet-row">
+                <span>Sub Font Size</span>
+                <input type="range" id="playerSubSizeRange" min="14" max="36" value="22" oninput="document.getElementById('subOverlay').style.fontSize = this.value + 'px'" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Toolbar Below Player -->
+          <div class="watch-toolbar">
+            <button class="tool-btn" id="prevEpBtn" onclick="stepEpisode(-1)">⏮ Prev</button>
+            <span class="tool-btn" id="epCounterLabel" style="cursor:default;">Full Movie</span>
+            <button class="tool-btn" id="nextEpBtn" onclick="stepEpisode(1)">Next ⏭</button>
+            <button class="tool-btn active" id="autoNextBtn" onclick="toggleAutoNext()">Auto Next: ON</button>
+            <button class="tool-btn" onclick="toggleSettingsSheet()">⚙ Settings & Subtitles</button>
+            <a class="tool-btn" id="watchDownloadBtn" href="#" target="_blank" style="display:none;">⬇ Download MP4</a>
+          </div>
+
+          <!-- Title + Audio Dubs + Streams -->
+          <div class="server-panel">
+            <div>
+              <div style="font-size:12px; color:var(--brand); font-weight:700;" id="watchStatusText">READY</div>
+              <h1 style="font-size:20px; font-weight:800; margin-top:2px;" id="watchTitle">Loading...</h1>
+              <div class="title-quote-box" id="watchQuoteBox" style="margin-top:8px;"></div>
+            </div>
+
+            <div class="srv-row" id="watchDubRow">
+              <span class="srv-label">Audio / Dubs:</span>
+            </div>
+
+            <div class="srv-row" id="watchQualityRow">
+              <span class="srv-label">Streams:</span>
+            </div>
+          </div>
+
+          <!-- Seasons & You Might Also Like -->
+          <div style="margin-top:28px;">
+            <div id="watchSeasonsSection">
+              <div class="sec-head"><h2 class="sec-title">Seasons & Watch Order</h2></div>
+              <div class="watch-order-row" id="watchSeasonsRow"></div>
+            </div>
+
+            <div class="sec-head"><h2 class="sec-title">You Might Also Like</h2></div>
+            <div class="card-grid" id="watchRelatedGrid"></div>
+          </div>
+        </div>
+
+        <!-- Right Sticky Rail: Episodes for Series/Anime OR Movie Overview + Similar Picks for Movies -->
+        <aside class="ep-rail" id="watchRightRail">
+          <div id="seriesEpisodePane" style="display:flex; flex-direction:column; gap:10px; height:100%;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong style="font-size:14px;">Episodes</strong>
+              <button class="tool-btn" style="height:26px; padding:0 8px; font-size:11px;" onclick="document.getElementById('watchEpList').classList.toggle('grid-mode')">Grid / List</button>
+            </div>
+            <input class="ep-search" id="epFilterInput" type="text" placeholder="Find episode number..." oninput="filterWatchEpisodes(this.value)" />
+            <div class="ep-list" id="watchEpList"></div>
+          </div>
+
+          <div id="movieSidePane" style="display:none; flex-direction:column; gap:12px; overflow-y:auto;">
+            <div style="display:flex; gap:12px; align-items:center;">
+              <img id="movieSidePoster" src="" alt="" style="width:68px; height:100px; border-radius:8px; object-fit:cover; border:1px solid var(--border);" />
+              <div>
+                <div style="font-size:11px; color:var(--brand); font-weight:700;">NOW WATCHING MOVIE</div>
+                <div id="movieSideTitle" style="font-size:15px; font-weight:800; margin-top:2px;"></div>
+                <div id="movieSideMeta" style="font-size:12px; color:var(--text-muted); margin-top:4px;"></div>
+              </div>
+            </div>
+            <p id="movieSideDesc" style="font-size:12.5px; color:var(--text-secondary); line-height:1.55;"></p>
+            <div style="border-top:1px solid var(--border); padding-top:10px; font-size:13px; font-weight:700;">Similar Movies</div>
+            <div id="movieSideRecs" style="display:flex; flex-direction:column; gap:8px;"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <!-- App Preferences Modal (Sidebar Bottom Settings) -->
+  <div class="modal-backdrop" id="appSettingsModal" onclick="if(event.target===this) toggleAppSettings(false)">
+    <div class="modal-box">
+      <div class="sheet-head">
+        <h3 style="font-size:16px; font-weight:800;">Stream Preferences</h3>
+        <button class="tool-btn" style="height:28px; padding:0 10px;" onclick="toggleAppSettings(false)">✕</button>
+      </div>
+      <div class="sheet-row">
+        <span>Default Resolution</span>
+        <select id="prefQuality" onchange="saveAppPrefs()">
+          <option value="1080">1080p Full HD</option>
+          <option value="720">720p HD</option>
+          <option value="480">480p Data Saver</option>
+        </select>
+      </div>
+      <div class="sheet-row">
+        <span>Auto-Play Next Episode</span>
+        <select id="prefAutoNext" onchange="saveAppPrefs()">
+          <option value="1">Enabled</option>
+          <option value="0">Disabled</option>
+        </select>
+      </div>
+      <div class="sheet-row">
+        <span>Default Subtitle Size</span>
+        <select id="prefSubSize" onchange="saveAppPrefs()">
+          <option value="18">Small (18px)</option>
+          <option value="22" selected>Medium (22px)</option>
+          <option value="28">Large (28px)</option>
+        </select>
+      </div>
+      <div class="sheet-row">
+        <span>Auto-Load English Subtitles</span>
+        <select id="prefAutoSub" onchange="saveAppPrefs()">
+          <option value="1" selected>Yes</option>
+          <option value="0">No</option>
+        </select>
+      </div>
+      <button class="btn-pill primary" style="justify-content:center; margin-top:4px;" onclick="toggleAppSettings(false)">Save & Close</button>
+    </div>
+  </div>
+
+  <footer class="site-footer">
+    <div><strong style="color:#fff;">KINOX.</strong> — Curated Movies, Web Series & Anime in Full HD</div>
+    <div>Zero Ads • Direct 1080p MP4 & Adaptive DASH • Multi-Audio & Subtitles</div>
+  </footer>
+</body>
+</html>
