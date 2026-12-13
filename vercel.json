@@ -5,8 +5,8 @@
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index.py" },
-    { "source": "/static/(.*)", "destination": "/static/$1" },
-    { "source": "/(.*)", "destination": "/static/index.html" }
+    { "source": "/api/:path*", "destination": "/api/index.py?__path=/api/:path*" },
+    { "source": "/static/:path*", "destination": "/static/:path*" },
+    { "source": "/:path*", "destination": "/static/index.html" }
   ]
 }
