@@ -1,12 +1,11 @@
-// Replace window.KINOX_API with a separate backend URL if hosting backend separately
 const API = window.KINOX_API || (window.location.origin.startsWith("http") ? window.location.origin : "http://127.0.0.1:8000");
 
 const GENRE_PILLS = ["All", "Hindi", "Action", "Comedy", "Romance", "Thriller", "Fantasy", "Adventure", "Horror", "Sci-Fi"];
 
 const PAGE_QUOTES = {
-  home: { text: "Cinema is a matter of what's in the frame and what's out.", author: "MARTIN SCORSESE • KINOX ARCHIVE" },
-  2: { text: "Movies touch our hearts and awaken our vision, and change the way we see things.", author: "KINOX MOVIE VAULT" },
-  5: { text: "Great stories don't end in two hours — they live across seasons.", author: "KINOX SERIES COLLECTION" },
+  home: { text: "Cinema is a matter of what's in the frame and what's out.", author: "MARTIN SCORSESE • KINOX PRO ARCHIVE" },
+  2: { text: "Movies touch our hearts and awaken our vision, and change the way we see things.", author: "KINOX PRO MOVIE VAULT" },
+  5: { text: "Great stories don't end in two hours — they live across seasons.", author: "KINOX PRO SERIES COLLECTION" },
   8: { text: "Whatever you lose, you'll find it again. But what you throw away you'll never get back.", author: "KENSHIN HIMURA • ANIME ARCHIVE" },
 };
 
@@ -35,7 +34,86 @@ let state = {
   activeSubIdx: -1,
   activeCues: [],
   subOffset: 0,
+  playRequestId: 0,
 };
+
+// ================= HARD PLAYBACK STOP & LOADER =================
+function setPlayerLoader(active, text = "Loading stream...") {
+  const loader = document.getElementById("kpLoader");
+  const label = document.getElementById("kpLoaderText");
+  if (!loader) return;
+  if (label) label.textContent = text;
+  loader.classList.toggle("active", active);
+}
+
+function stopPlayback() {
+  state.playRequestId += 1; // Invalidate any in-flight stream fetches
+  const video = document.getElementById("videoPlayer");
+  if (state.dashPlayer) {
+    try {
+      state.dashPlayer.reset();
+    } catch (_) {}
+    state.dashPlayer = null;
+  }
+  if (video) {
+    try {
+      video.pause();
+      video.onerror = null;
+      video.onloadedmetadata = null;
+      video.removeAttribute("src");
+      video.load();
+    } catch (_) {}
+  }
+  state.activeCues = [];
+  const overlay = document.getElementById("subOverlay");
+  if (overlay) overlay.innerHTML = "";
+  setPlayerLoader(false);
+}
+
+// ================= CLEAN HISTORY ROUTER =================
+function navigateTo(path, push = true) {
+  const cleanPath = path.startsWith("/") ? path : `/${path}`;
+  if (push && window.location.pathname !== cleanPath) {
+    window.history.pushState({ path: cleanPath }, "", cleanPath);
+  }
+  routePath(cleanPath);
+}
+
+function routePath(pathname) {
+  const p = (pathname || "/").replace(/\/+$/, "") || "/home";
+
+  // Stop any playing stream whenever leaving /watch/*
+  if (!p.startsWith("/watch/")) {
+    stopPlayback();
+  }
+
+  if (p === "/" || p === "/home") {
+    loadHomeView();
+  } else if (p === "/movies") {
+    loadTabHub(2, "Movies", "nav-movies");
+  } else if (p === "/series") {
+    loadTabHub(5, "Series", "nav-series");
+  } else if (p === "/anime") {
+    loadTabHub(8, "Anime", "nav-anime");
+  } else if (p.startsWith("/info/")) {
+    const id = decodeURIComponent(p.split("/")[2] || "");
+    if (id) openInfoPage(id);
+    else loadHomeView();
+  } else if (p.startsWith("/watch/")) {
+    const parts = p.split("/");
+    const id = decodeURIComponent(parts[2] || "");
+    const se = parseInt(parts[3] || "1", 10);
+    const ep = parseInt(parts[4] || "1", 10);
+    if (id) openWatchPage(id, state.title || "Loading...", se, ep);
+    else loadHomeView();
+  } else {
+    loadHomeView();
+  }
+}
+
+window.addEventListener("popstate", () => {
+  routePath(window.location.pathname);
+});
 
 // ================= APP PREFERENCES =================
 function toggleAppSettings(open) {
@@ -69,7 +147,7 @@ function saveAppPrefs() {
   btn.classList.toggle("active", prefs.autoNext);
 }
 
-// ================= ROUTING & TOP 10 =================
+// ================= VIEW HELPERS & TOP 10 =================
 function setActiveRail(railId) {
   document.querySelectorAll(".rail-btn").forEach((b) => b.classList.remove("active"));
   if (railId) document.getElementById(railId)?.classList.add("active");
@@ -96,7 +174,13 @@ function renderTop10(items, headingText = "Top 10 Right Now") {
         <div class="media-meta"><span>${item.type === 1 ? "Movie" : "Series"}</span><span>★ ${item.rating || "8.2"}</span></div>
       </div>
     `;
-    row.onclick = () => openInfoPage(item.subjectId, item);
+    row.onclick = () => {
+      state.title = item.title;
+      state.poster = item.poster;
+      state.description = item.description;
+      state.type = item.type;
+      navigateTo(`/info/${item.subjectId}`);
+    };
     top10El.appendChild(row);
   });
 }
@@ -108,8 +192,21 @@ function renderHero(heroItem, badgeText = "● FEATURED PREMIERE") {
   document.getElementById("heroTitle").textContent = heroItem.title;
   document.getElementById("heroDesc").textContent = heroItem.description || heroItem.genre || "Stream in Full HD with Hindi & Multi-Audio.";
   document.getElementById("heroStats").innerHTML = `<span>${heroItem.type === 1 ? "MOVIE" : "SERIES"}</span><span>•</span><span>★ ${heroItem.rating || "8.5"}</span><span>•</span><span>${heroItem.year || "2026"}</span><span>•</span><span>${heroItem.genre || ""}</span>`;
-  document.getElementById("heroWatchBtn").onclick = () => openWatchPage(heroItem.subjectId, heroItem.title, heroItem.type === 1 ? 0 : 1, 1, heroItem.type);
-  document.getElementById("heroInfoBtn").onclick = () => openInfoPage(heroItem.subjectId, heroItem);
+  document.getElementById("heroWatchBtn").onclick = () => {
+    state.title = heroItem.title;
+    state.poster = heroItem.poster;
+    state.description = heroItem.description;
+    state.type = heroItem.type;
+    const se = heroItem.type === 1 ? 0 : 1;
+    navigateTo(`/watch/${heroItem.subjectId}/${se}/1`);
+  };
+  document.getElementById("heroInfoBtn").onclick = () => {
+    state.title = heroItem.title;
+    state.poster = heroItem.poster;
+    state.description = heroItem.description;
+    state.type = heroItem.type;
+    navigateTo(`/info/${heroItem.subjectId}`);
+  };
 }
 
 function renderCards(containerId, items) {
@@ -133,7 +230,13 @@ function renderCards(containerId, items) {
         </div>
       </div>
     `;
-    card.onclick = () => openInfoPage(item.subjectId, item);
+    card.onclick = () => {
+      state.title = item.title;
+      state.poster = item.poster;
+      state.description = item.description;
+      state.type = item.type;
+      navigateTo(`/info/${item.subjectId}`);
+    };
     el.appendChild(card);
   });
 }
@@ -228,7 +331,7 @@ searchInput.addEventListener("input", () => {
     }
     (data.titles || []).forEach((t) => {
       html += `
-        <div class="suggest-item" onclick="suggestDropdown.classList.remove('open'); openInfoPage('${t.subjectId}')">
+        <div class="suggest-item" onclick="suggestDropdown.classList.remove('open'); state.title='${t.title.replace(/'/g, "\\'")}'; state.poster='${t.poster || ""}'; navigateTo('/info/${t.subjectId}')">
           <img src="${t.poster || ""}" alt="" />
           <div>
             <div style="font-size:13px; font-weight:700;">${t.title}</div>
@@ -278,21 +381,26 @@ function clearSearch() {
 }
 
 // ================= INFO / DETAILS PAGE =================
-async function openInfoPage(subjectId, fallbackObj = {}) {
+async function openInfoPage(subjectId) {
   showView("info");
   setActiveRail(null);
   state.subjectId = subjectId;
-  document.getElementById("infoTitle").textContent = fallbackObj.title || "Loading...";
-  document.getElementById("infoCrumbTitle").textContent = fallbackObj.title || "Details";
-  document.getElementById("infoPoster").src = fallbackObj.poster || "";
-  document.getElementById("infoDesc").textContent = fallbackObj.description || "Fetching details...";
+
+  // Immediate UI feedback before API resolves
+  document.getElementById("infoTitle").textContent = state.title || "Loading...";
+  document.getElementById("infoCrumbTitle").textContent = state.title || "Details";
+  document.getElementById("infoPoster").src = state.poster || "";
+  document.getElementById("infoDesc").textContent = state.description || "Fetching details...";
+  document.getElementById("infoDubsRow").innerHTML = "";
+  document.getElementById("infoEpGrid").innerHTML = "";
+  document.getElementById("infoRelatedGrid").innerHTML = "";
 
   const data = await fetch(`${API}/api/detail/${subjectId}`).then((r) => r.json());
-  const d = data.detail || fallbackObj;
-  state.title = d.title || fallbackObj.title || "Stream";
-  state.description = d.description || fallbackObj.description || "";
-  state.poster = d.poster || fallbackObj.poster || "";
-  state.type = d.type || fallbackObj.type || 2;
+  const d = data.detail || {};
+  state.title = d.title || state.title || "Stream";
+  state.description = d.description || state.description || "";
+  state.poster = d.poster || state.poster || "";
+  state.type = d.type || state.type || 2;
   state.seasons = data.seasons && data.seasons.length ? data.seasons : [{ se: state.type === 1 ? 0 : 1, maxEp: 1 }];
   state.dubs = data.dubs || [];
   state.related = data.related || [];
@@ -315,7 +423,7 @@ async function openInfoPage(subjectId, fallbackObj = {}) {
 
   const playBtn = document.getElementById("infoPlayEp1Btn");
   playBtn.textContent = isMovie ? "▶ Watch Full Movie" : "▶ Play Episode 1";
-  playBtn.onclick = () => openWatchPage(subjectId, state.title, isMovie ? 0 : 1, 1, state.type);
+  playBtn.onclick = () => navigateTo(`/watch/${subjectId}/${isMovie ? 0 : 1}/1`);
 
   const dubsRow = document.getElementById("infoDubsRow");
   dubsRow.innerHTML = "";
@@ -323,7 +431,10 @@ async function openInfoPage(subjectId, fallbackObj = {}) {
     const card = document.createElement("div");
     card.className = `wo-card ${String(dub.subjectId) === String(subjectId) ? "active" : ""}`;
     card.innerHTML = `<div style="font-size:11px; color:var(--brand); font-weight:700;">AUDIO TRACK</div><div style="font-size:14px; font-weight:700; margin-top:4px;">${dub.lanName}</div>`;
-    card.onclick = () => openInfoPage(dub.subjectId, { ...d, title: `${state.title.split("[")[0].trim()} [${dub.lanName}]` });
+    card.onclick = () => {
+      state.title = `${state.title.split("[")[0].trim()} [${dub.lanName}]`;
+      navigateTo(`/info/${dub.subjectId}`);
+    };
     dubsRow.appendChild(card);
   });
 
@@ -367,28 +478,37 @@ function renderInfoEpisodes(se, maxEp, thumb) {
         <div class="media-meta"><span>Season ${se}</span><span>▶ Play</span></div>
       </div>
     `;
-    card.onclick = () => openWatchPage(state.subjectId, state.title, se, i, 2);
+    card.onclick = () => navigateTo(`/watch/${state.subjectId}/${se}/${i}`);
     grid.appendChild(card);
   }
 }
 
 // ================= WATCH / CUSTOM CINEMA PLAYER =================
-async function openWatchPage(subjectId, title, se = 1, ep = 1, typeHint = null) {
+async function openWatchPage(subjectId, titleHint, se = 1, ep = 1, preserveTime = null) {
   showView("watch");
   setActiveRail(null);
+
+  // Stop old video immediately so zero background audio leaks
+  stopPlayback();
+
   const prevId = state.subjectId;
   state.subjectId = subjectId;
-  state.title = title;
+  if (titleHint && titleHint !== "Loading...") state.title = titleHint;
   state.se = se;
   state.ep = ep;
-  if (typeHint) state.type = typeHint;
 
-  document.getElementById("watchCrumbInfo").textContent = title;
-  document.getElementById("watchCrumbInfo").onclick = () => openInfoPage(subjectId);
+  const isMovieInitial = se === 0 || state.type === 1;
+  document.getElementById("watchCrumbInfo").textContent = state.title || "Title";
+  document.getElementById("watchCrumbInfo").onclick = () => navigateTo(`/info/${subjectId}`);
+  document.getElementById("watchTitle").textContent = isMovieInitial ? `${state.title} (Full Movie)` : `${state.title} — Season ${se} Episode ${ep}`;
+  document.getElementById("watchCrumbEp").textContent = isMovieInitial ? "Full Movie" : `Season ${se} Episode ${ep}`;
+  document.getElementById("epCounterLabel").textContent = isMovieInitial ? "FULL MOVIE" : `S${se} • Ep ${ep}`;
+  setPlayerLoader(true, isMovieInitial ? `Loading ${state.title}...` : `Loading Episode ${ep}...`);
 
   if (!state.seasons.length || String(prevId) !== String(subjectId)) {
     const meta = await fetch(`${API}/api/detail/${subjectId}`).then((r) => r.json());
     const d = meta.detail || {};
+    state.title = d.title || state.title || "Stream";
     state.type = d.type || state.type || 2;
     state.description = d.description || state.description;
     state.poster = d.poster || state.poster;
@@ -396,6 +516,7 @@ async function openWatchPage(subjectId, title, se = 1, ep = 1, typeHint = null) 
     state.dubs = meta.dubs || [];
     state.related = meta.related || [];
     state.metaLine = [state.type === 1 ? "FULL MOVIE" : "SERIES", d.year, d.country, d.rating ? `★ ${d.rating}` : ""].filter(Boolean).join(" • ");
+    document.getElementById("watchCrumbInfo").textContent = state.title;
   }
 
   const isMovie = state.type === 1 || (state.seasons.length === 1 && state.seasons[0].se === 0);
@@ -407,7 +528,16 @@ async function openWatchPage(subjectId, title, se = 1, ep = 1, typeHint = null) 
 
   document.getElementById("watchQuoteBox").textContent = buildTitleQuote({ description: state.description, genre: state.metaLine });
   renderWatchSidebars(isMovie);
-  await loadWatchEpisode(state.se, state.ep, isMovie);
+  await loadWatchEpisode(state.se, state.ep, isMovie, preserveTime);
+}
+
+function switchDubTrack(newSubjectId, lanName) {
+  const video = document.getElementById("videoPlayer");
+  const currentPos = video && Number.isFinite(video.currentTime) && video.currentTime > 1 ? video.currentTime : 0;
+  const cleanName = `${state.title.split("[")[0].trim()} [${lanName}]`;
+  const newPath = `/watch/${newSubjectId}/${state.se}/${state.ep}`;
+  window.history.pushState({ path: newPath }, "", newPath);
+  openWatchPage(newSubjectId, cleanName, state.se, state.ep, currentPos);
 }
 
 function renderWatchSidebars(isMovie) {
@@ -417,7 +547,11 @@ function renderWatchSidebars(isMovie) {
     const btn = document.createElement("button");
     btn.className = `tool-btn ${String(d.subjectId) === String(state.subjectId) ? "active" : ""}`;
     btn.textContent = d.lanName;
-    btn.onclick = () => openWatchPage(d.subjectId, `${state.title.split("[")[0].trim()} [${d.lanName}]`, state.se, state.ep, state.type);
+    btn.onclick = () => {
+      if (String(d.subjectId) !== String(state.subjectId)) {
+        switchDubTrack(d.subjectId, d.lanName);
+      }
+    };
     dubRow.appendChild(btn);
   });
 
@@ -446,7 +580,11 @@ function renderWatchSidebars(isMovie) {
           <div class="media-meta"><span>${item.year || ""}</span><span>★ ${item.rating || "8.0"}</span></div>
         </div>
       `;
-      card.onclick = () => openInfoPage(item.subjectId, item);
+      card.onclick = () => {
+        state.title = item.title;
+        state.poster = item.poster;
+        navigateTo(`/info/${item.subjectId}`);
+      };
       sideRecs.appendChild(card);
     });
   } else {
@@ -459,6 +597,8 @@ function renderWatchSidebars(isMovie) {
       card.onclick = () => {
         state.se = s.se;
         renderWatchSidebars(false);
+        const newPath = `/watch/${state.subjectId}/${s.se}/1`;
+        window.history.pushState({ path: newPath }, "", newPath);
         loadWatchEpisode(s.se, 1, false);
       };
       seRow.appendChild(card);
@@ -473,7 +613,11 @@ function renderWatchSidebars(isMovie) {
       row.className = `ep-card-row ${i === state.ep ? "active" : ""}`;
       row.dataset.ep = i;
       row.innerHTML = `<span>Episode ${i}</span><span style="font-size:11px; color:var(--text-muted);">S${state.se}</span>`;
-      row.onclick = () => loadWatchEpisode(state.se, i, false);
+      row.onclick = () => {
+        const newPath = `/watch/${state.subjectId}/${state.se}/${i}`;
+        window.history.pushState({ path: newPath }, "", newPath);
+        loadWatchEpisode(state.se, i, false);
+      };
       epList.appendChild(row);
     }
   }
@@ -494,6 +638,8 @@ function stepEpisode(delta) {
   const maxEp = curSeasonObj ? curSeasonObj.maxEp || 1 : 1;
   const nextEp = state.ep + delta;
   if (nextEp >= 1 && nextEp <= maxEp) {
+    const newPath = `/watch/${state.subjectId}/${state.se}/${nextEp}`;
+    window.history.pushState({ path: newPath }, "", newPath);
     loadWatchEpisode(state.se, nextEp, false);
   }
 }
@@ -512,23 +658,43 @@ function toggleSettingsSheet(force) {
   else sheet.classList.toggle("open");
 }
 
-function attachSource(url, isDash, label, fallbackDashUrl = null) {
+function attachSource(url, isDash, label, fallbackDashUrl = null, resumeAtSec = 0) {
   const video = document.getElementById("videoPlayer");
   if (state.dashPlayer) {
-    state.dashPlayer.reset();
+    try {
+      state.dashPlayer.reset();
+    } catch (_) {}
     state.dashPlayer = null;
   }
+
+  setPlayerLoader(true, resumeAtSec > 0 ? `Syncing dub at ${fmtTime(resumeAtSec)}...` : `Buffering ${label}...`);
+
+  video.onloadedmetadata = () => {
+    if (resumeAtSec > 0 && Number.isFinite(video.duration) && resumeAtSec < video.duration - 2) {
+      video.currentTime = resumeAtSec;
+    }
+    setPlayerLoader(false);
+    video.play().catch(() => {});
+  };
+
+  video.onplaying = () => setPlayerLoader(false);
+  video.onwaiting = () => setPlayerLoader(true, "Buffering...");
 
   video.onerror = () => {
     if (!isDash && fallbackDashUrl) {
       document.getElementById("watchStatusText").textContent = "● SWITCHING TO ADAPTIVE DASH...";
-      attachSource(fallbackDashUrl, true, "DASH (AUTO)", null);
+      attachSource(fallbackDashUrl, true, "DASH (AUTO)", null, resumeAtSec);
+    } else {
+      setPlayerLoader(false);
     }
   };
 
   if (isDash && window.dashjs) {
     state.dashPlayer = dashjs.MediaPlayer().create();
     state.dashPlayer.initialize(video, url, true);
+    if (resumeAtSec > 0) {
+      state.dashPlayer.seek(resumeAtSec);
+    }
   } else {
     video.src = url;
     video.play().catch(() => {});
@@ -536,13 +702,19 @@ function attachSource(url, isDash, label, fallbackDashUrl = null) {
   document.getElementById("watchStatusText").textContent = `● PLAYING — ${label}`;
 }
 
-async function loadWatchEpisode(se, ep, isMovie = false) {
+async function loadWatchEpisode(se, ep, isMovie = false, resumeAtSec = 0) {
+  // Immediately stop old audio & update title/UI before fetching
+  stopPlayback();
+  const reqId = state.playRequestId;
+
   state.se = se;
   state.ep = ep;
   document.getElementById("watchTitle").textContent = isMovie ? `${state.title} (Full Movie)` : `${state.title} — Season ${se} Episode ${ep}`;
   document.getElementById("watchCrumbEp").textContent = isMovie ? "Full Movie" : `Season ${se} Episode ${ep}`;
   document.getElementById("epCounterLabel").textContent = isMovie ? "FULL MOVIE" : `S${se} • Ep ${ep}`;
-  document.getElementById("watchStatusText").textContent = "RESOLVING FULL-LENGTH STREAMS & SUBTITLES...";
+  document.getElementById("watchStatusText").textContent = isMovie ? "LOADING FULL MOVIE..." : `LOADING EPISODE ${ep}...`;
+
+  setPlayerLoader(true, resumeAtSec > 0 ? `Switching audio at ${fmtTime(resumeAtSec)}...` : isMovie ? `Loading ${state.title}...` : `Loading Episode ${ep}...`);
 
   document.querySelectorAll("#watchEpList .ep-card-row").forEach((el) => {
     el.classList.toggle("active", Number(el.dataset.ep) === ep);
@@ -558,6 +730,9 @@ async function loadWatchEpisode(se, ep, isMovie = false) {
     fetch(`${API}/api/play/${state.subjectId}?se=${se}&ep=${ep}`).then((r) => r.json()),
     fetch(`${API}/api/captions/${state.subjectId}?se=${se}&ep=${ep}`).then((r) => r.json()),
   ]);
+
+  // Ignore stale response if user already clicked another episode or navigated away
+  if (reqId !== state.playRequestId) return;
 
   const mp4Files = dlRes.status === "fulfilled" ? dlRes.value.files || [] : [];
   const dashStreams = playRes.status === "fulfilled" ? playRes.value.streams || [] : [];
@@ -597,11 +772,12 @@ async function loadWatchEpisode(se, ep, isMovie = false) {
     btn.className = `tool-btn ${idx === 0 ? "active" : ""}`;
     btn.textContent = label;
     btn.onclick = () => {
+      const curPos = document.getElementById("videoPlayer")?.currentTime || 0;
       document.querySelectorAll("#watchQualityRow .tool-btn").forEach((x) => x.classList.remove("active"));
       btn.classList.add("active");
       dlBtn.href = f.proxyPlayUrl;
       dlBtn.style.display = "inline-flex";
-      attachSource(f.proxyPlayUrl, false, label, dashFallback);
+      attachSource(f.proxyPlayUrl, false, label, dashFallback, curPos);
     };
     qRow.appendChild(btn);
 
@@ -609,7 +785,7 @@ async function loadWatchEpisode(se, ep, isMovie = false) {
       started = true;
       dlBtn.href = f.proxyPlayUrl;
       dlBtn.style.display = "inline-flex";
-      attachSource(f.proxyPlayUrl, false, label, dashFallback);
+      attachSource(f.proxyPlayUrl, false, label, dashFallback, resumeAtSec || 0);
     }
   });
 
@@ -619,19 +795,21 @@ async function loadWatchEpisode(se, ep, isMovie = false) {
     btn.className = `tool-btn ${!started && idx === 0 ? "active" : ""}`;
     btn.textContent = label;
     btn.onclick = () => {
+      const curPos = document.getElementById("videoPlayer")?.currentTime || 0;
       document.querySelectorAll("#watchQualityRow .tool-btn").forEach((x) => x.classList.remove("active"));
       btn.classList.add("active");
-      attachSource(s.proxyPlayUrl, true, label, null);
+      attachSource(s.proxyPlayUrl, true, label, null, curPos);
     };
     qRow.appendChild(btn);
 
     if (!started) {
       started = true;
-      attachSource(s.proxyPlayUrl, true, label, null);
+      attachSource(s.proxyPlayUrl, true, label, null, resumeAtSec || 0);
     }
   });
 
   if (!started) {
+    setPlayerLoader(false);
     document.getElementById("watchStatusText").textContent = "NO PLAYABLE STREAM FOUND";
   }
 }
@@ -817,5 +995,11 @@ window.addEventListener("keydown", (e) => {
     };
     catBar.appendChild(pill);
   });
-  loadHomeView();
+
+  // Boot into current URL path (/home, /movies, /series, /anime, /info/..., /watch/...)
+  const initialPath = window.location.pathname === "/" ? "/home" : window.location.pathname;
+  if (window.location.pathname === "/") {
+    window.history.replaceState({ path: "/home" }, "", "/home");
+  }
+  routePath(initialPath);
 })();
