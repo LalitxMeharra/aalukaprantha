@@ -1,4 +1,4 @@
-// Replace window.KINOX_API with your HuggingFace Spaces URL when deploying frontend to Vercel
+// Replace window.KINOX_API with a separate backend URL if hosting backend separately
 const API = window.KINOX_API || (window.location.origin.startsWith("http") ? window.location.origin : "http://127.0.0.1:8000");
 
 const GENRE_PILLS = ["All", "Hindi", "Action", "Comedy", "Romance", "Thriller", "Fantasy", "Adventure", "Horror", "Sci-Fi"];
@@ -191,7 +191,6 @@ async function loadTabHub(tabId, label, railId) {
     renderHero(data.banners[0], `● ${label.toUpperCase()} SPOTLIGHT`);
   }
 
-  // Category-specific Top 10
   renderTop10(data.top10, `Top 10 ${label}`);
 
   hubContainer.innerHTML = "";
@@ -513,12 +512,20 @@ function toggleSettingsSheet(force) {
   else sheet.classList.toggle("open");
 }
 
-function attachSource(url, isDash, label) {
+function attachSource(url, isDash, label, fallbackDashUrl = null) {
   const video = document.getElementById("videoPlayer");
   if (state.dashPlayer) {
     state.dashPlayer.reset();
     state.dashPlayer = null;
   }
+
+  video.onerror = () => {
+    if (!isDash && fallbackDashUrl) {
+      document.getElementById("watchStatusText").textContent = "● SWITCHING TO ADAPTIVE DASH...";
+      attachSource(fallbackDashUrl, true, "DASH (AUTO)", null);
+    }
+  };
+
   if (isDash && window.dashjs) {
     state.dashPlayer = dashjs.MediaPlayer().create();
     state.dashPlayer.initialize(video, url, true);
@@ -575,6 +582,8 @@ async function loadWatchEpisode(se, ep, isMovie = false) {
   }
 
   let started = false;
+  const dashFallback = dashStreams.length ? dashStreams[0].proxyPlayUrl : null;
+
   mp4Files.sort((a, b) => {
     if (String(a.resolution) === String(prefs.quality)) return -1;
     if (String(b.resolution) === String(prefs.quality)) return 1;
@@ -592,7 +601,7 @@ async function loadWatchEpisode(se, ep, isMovie = false) {
       btn.classList.add("active");
       dlBtn.href = f.proxyPlayUrl;
       dlBtn.style.display = "inline-flex";
-      attachSource(f.proxyPlayUrl, false, label);
+      attachSource(f.proxyPlayUrl, false, label, dashFallback);
     };
     qRow.appendChild(btn);
 
@@ -600,7 +609,7 @@ async function loadWatchEpisode(se, ep, isMovie = false) {
       started = true;
       dlBtn.href = f.proxyPlayUrl;
       dlBtn.style.display = "inline-flex";
-      attachSource(f.proxyPlayUrl, false, label);
+      attachSource(f.proxyPlayUrl, false, label, dashFallback);
     }
   });
 
@@ -612,13 +621,13 @@ async function loadWatchEpisode(se, ep, isMovie = false) {
     btn.onclick = () => {
       document.querySelectorAll("#watchQualityRow .tool-btn").forEach((x) => x.classList.remove("active"));
       btn.classList.add("active");
-      attachSource(s.proxyPlayUrl, true, label);
+      attachSource(s.proxyPlayUrl, true, label, null);
     };
     qRow.appendChild(btn);
 
     if (!started) {
       started = true;
-      attachSource(s.proxyPlayUrl, true, label);
+      attachSource(s.proxyPlayUrl, true, label, null);
     }
   });
 
