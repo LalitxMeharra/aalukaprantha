@@ -713,7 +713,13 @@ def serve_player():
         return FileResponse("static/index.html")
     return FileResponse("index.html")
 
+from fastapi import APIRouter
 
+# Mirror all /api/* routes at root /* as well so Vercel rewrites never 404
+for route in list(app.routes):
+    if hasattr(route, "path") and route.path.startswith("/api/"):
+        alt_path = route.path[4:]  # "/api/home" -> "/home"
+        app.add_api_route(alt_path, route.endpoint, methods=list(route.methods))
 if __name__ == "__main__":
     import uvicorn
     port = int(os.getenv("PORT", "8000"))
