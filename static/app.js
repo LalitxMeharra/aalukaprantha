@@ -35,7 +35,36 @@ let state = {
   activeCues: [],
   subOffset: 0,
   playRequestId: 0,
+  tokenRefreshedOnce: false,
 };
+
+// ================= SMART FILENAME & DOWNLOAD URL BUILDER =================
+function buildDownloadFilename(resolution) {
+  const cleanTitle = (state.title || "KINOX_Stream")
+    .replace(/[\\/:*?"<>|]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const resTag = resolution ? ` (${resolution}p)` : "";
+  const isMovie = state.type === 1 || state.se === 0;
+  if (isMovie) {
+    return `${cleanTitle}${resTag} - KINOX PRO.mp4`;
+  }
+  const sePad = String(state.se || 1).padStart(2, "0");
+  const epPad = String(state.ep || 1).padStart(2, "0");
+  return `${cleanTitle} - S${sePad}E${epPad}${resTag} - KINOX PRO.mp4`;
+}
+
+function buildDownloadUrl(fileObj) {
+  const fname = buildDownloadFilename(fileObj.resolution);
+  if (fileObj.proxyPlayUrl) {
+    const sep = fileObj.proxyPlayUrl.includes("?") ? "&" : "?";
+    return `${fileObj.proxyPlayUrl}${sep}download=1&filename=${encodeURIComponent(fname)}`;
+  }
+  if (fileObj.url) {
+    return `${API}/api/proxy?url=${encodeURIComponent(fileObj.url)}&download=1&filename=${encodeURIComponent(fname)}`;
+  }
+  return "#";
+}
 
 // ================= HARD PLAYBACK STOP & LOADER =================
 function setPlayerLoader(active, text = "Loading stream...") {
@@ -47,7 +76,7 @@ function setPlayerLoader(active, text = "Loading stream...") {
 }
 
 function stopPlayback() {
-  state.playRequestId += 1; // Invalidate any in-flight stream fetches
+  state.playRequestId += 1;
   const video = document.getElementById("videoPlayer");
   if (state.dashPlayer) {
     try {
@@ -60,6 +89,8 @@ function stopPlayback() {
       video.pause();
       video.onerror = null;
       video.onloadedmetadata = null;
+      video.onplaying = null;
+      video.onwaiting = null;
       video.removeAttribute("src");
       video.load();
     } catch (_) {}
@@ -82,7 +113,6 @@ function navigateTo(path, push = true) {
 function routePath(pathname) {
   const p = (pathname || "/").replace(/\/+$/, "") || "/home";
 
-  // Stop any playing stream whenever leaving /watch/*
   if (!p.startsWith("/watch/")) {
     stopPlayback();
   }
@@ -386,7 +416,6 @@ async function openInfoPage(subjectId) {
   setActiveRail(null);
   state.subjectId = subjectId;
 
-  // Immediate UI feedback before API resolves
   document.getElementById("infoTitle").textContent = state.title || "Loading...";
   document.getElementById("infoCrumbTitle").textContent = state.title || "Details";
   document.getElementById("infoPoster").src = state.poster || "";
@@ -487,8 +516,6 @@ function renderInfoEpisodes(se, maxEp, thumb) {
 async function openWatchPage(subjectId, titleHint, se = 1, ep = 1, preserveTime = null) {
   showView("watch");
   setActiveRail(null);
-
-  // Stop old video immediately so zero background audio leaks
   stopPlayback();
 
   const prevId = state.subjectId;
@@ -658,7 +685,7 @@ function toggleSettingsSheet(force) {
   else sheet.classList.toggle("open");
 }
 
-function attachSource(url, isDash, label, fallbackDashUrl = null, resumeAtSec = 0) {
+function attachSource(url, isDash, label, fallbackList = [], resumeAtSec = 0) {
   const video = document.getElementById("videoPlayer");
   if (state.dashPlayer) {
     try {
@@ -667,7 +694,8 @@ function attachSource(url, isDash, label, fallbackDashUrl = null, resumeAtSec = 
     state.dashPlayer = null;
   }
 
-  setPlayerLoader(true, resumeAtSec > 0 ? `Syncing dub at ${fmtTime(resumeAtSec)}...` : `Buffering ${label}...`);
+  let handledError = false;
+  setPlayerLoader(true, resumeAtSec > 0 ? `Resuming at ${fmtTime(resumeAtSec)}...` : `Loading ${label}...`);
 
   video.onloadedmetadata = () => {
     if (resumeAtSec > 0 && Number.isFinite(video.duration) && resumeAtSec < video.duration - 2) {
@@ -681,11 +709,23 @@ function attachSource(url, isDash, label, fallbackDashUrl = null, resumeAtSec = 
   video.onwaiting = () => setPlayerLoader(true, "Buffering...");
 
   video.onerror = () => {
-    if (!isDash && fallbackDashUrl) {
-      document.getElementById("watchStatusText").textContent = "● SWITCHING TO ADAPTIVE DASH...";
-      attachSource(fallbackDashUrl, true, "DASH (AUTO)", null, resumeAtSec);
+    if (handledError) return;
+    handledError = true;
+    const curPos = Number.isFinite(video.currentTime) && video.currentTime > 2 ? video.currentTime : resumeAtSec;
+
+    if (fallbackList && fallbackList.length > 0) {
+      const next = fallbackList[0];
+      const rest = fallbackList.slice(1);
+      document.getElementById("watchStatusText").textContent = `● SWITCHING TO ${next.label}...`;
+      attachSource(next.url, next.isDash, next.label, rest, curPos);
+    } else if (!state.tokenRefreshedOnce && curPos > 10) {
+      // Auto-refresh expired CDN token after 10+ minutes and resume seamlessly
+      state.tokenRefreshedOnce = true;
+      document.getElementById("watchStatusText").textContent = "● REFRESHING STREAM TOKEN...";
+      loadWatchEpisode(state.se, state.ep, state.type === 1, curPos, true);
     } else {
       setPlayerLoader(false);
+      document.getElementById("watchStatusText").textContent = "● STREAM INTERRUPTED — CLICK STREAM BUTTON TO RETRY";
     }
   };
 
@@ -696,16 +736,19 @@ function attachSource(url, isDash, label, fallbackDashUrl = null, resumeAtSec = 
       state.dashPlayer.seek(resumeAtSec);
     }
   } else {
+    video.preload = "auto";
     video.src = url;
     video.play().catch(() => {});
   }
   document.getElementById("watchStatusText").textContent = `● PLAYING — ${label}`;
 }
 
-async function loadWatchEpisode(se, ep, isMovie = false, resumeAtSec = 0) {
-  // Immediately stop old audio & update title/UI before fetching
+async function loadWatchEpisode(se, ep, isMovie = false, resumeAtSec = 0, isTokenRefresh = false) {
   stopPlayback();
   const reqId = state.playRequestId;
+  if (!isTokenRefresh) {
+    state.tokenRefreshedOnce = false;
+  }
 
   state.se = se;
   state.ep = ep;
@@ -714,7 +757,10 @@ async function loadWatchEpisode(se, ep, isMovie = false, resumeAtSec = 0) {
   document.getElementById("epCounterLabel").textContent = isMovie ? "FULL MOVIE" : `S${se} • Ep ${ep}`;
   document.getElementById("watchStatusText").textContent = isMovie ? "LOADING FULL MOVIE..." : `LOADING EPISODE ${ep}...`;
 
-  setPlayerLoader(true, resumeAtSec > 0 ? `Switching audio at ${fmtTime(resumeAtSec)}...` : isMovie ? `Loading ${state.title}...` : `Loading Episode ${ep}...`);
+  setPlayerLoader(
+    true,
+    resumeAtSec > 0 ? `Syncing at ${fmtTime(resumeAtSec)}...` : isMovie ? `Loading ${state.title}...` : `Loading Episode ${ep}...`
+  );
 
   document.querySelectorAll("#watchEpList .ep-card-row").forEach((el) => {
     el.classList.toggle("active", Number(el.dataset.ep) === ep);
@@ -731,7 +777,6 @@ async function loadWatchEpisode(se, ep, isMovie = false, resumeAtSec = 0) {
     fetch(`${API}/api/captions/${state.subjectId}?se=${se}&ep=${ep}`).then((r) => r.json()),
   ]);
 
-  // Ignore stale response if user already clicked another episode or navigated away
   if (reqId !== state.playRequestId) return;
 
   const mp4Files = dlRes.status === "fulfilled" ? dlRes.value.files || [] : [];
@@ -757,7 +802,9 @@ async function loadWatchEpisode(se, ep, isMovie = false, resumeAtSec = 0) {
   }
 
   let started = false;
-  const dashFallback = dashStreams.length ? dashStreams[0].proxyPlayUrl : null;
+  const dashFallbackItem = dashStreams.length
+    ? { url: dashStreams[0].proxyPlayUrl, isDash: true, label: `DASH (${dashStreams[0].resolutions || "AUTO"})` }
+    : null;
 
   mp4Files.sort((a, b) => {
     if (String(a.resolution) === String(prefs.quality)) return -1;
@@ -768,6 +815,15 @@ async function loadWatchEpisode(se, ep, isMovie = false, resumeAtSec = 0) {
   mp4Files.forEach((f, idx) => {
     const mb = f.sizeBytes && Number(f.sizeBytes) > 0 ? ` (${(Number(f.sizeBytes) / 1048576).toFixed(0)}MB)` : "";
     const label = `${f.resolution}P MP4${mb}`;
+    const primaryUrl = f.url || f.proxyPlayUrl;
+    const fallbacks = [];
+    if (f.url && f.proxyPlayUrl) {
+      fallbacks.push({ url: f.proxyPlayUrl, isDash: false, label: `${label} (PROXY)` });
+    }
+    if (dashFallbackItem) {
+      fallbacks.push(dashFallbackItem);
+    }
+
     const btn = document.createElement("button");
     btn.className = `tool-btn ${idx === 0 ? "active" : ""}`;
     btn.textContent = label;
@@ -775,17 +831,19 @@ async function loadWatchEpisode(se, ep, isMovie = false, resumeAtSec = 0) {
       const curPos = document.getElementById("videoPlayer")?.currentTime || 0;
       document.querySelectorAll("#watchQualityRow .tool-btn").forEach((x) => x.classList.remove("active"));
       btn.classList.add("active");
-      dlBtn.href = f.proxyPlayUrl;
+      dlBtn.href = buildDownloadUrl(f);
+      dlBtn.setAttribute("download", buildDownloadFilename(f.resolution));
       dlBtn.style.display = "inline-flex";
-      attachSource(f.proxyPlayUrl, false, label, dashFallback, curPos);
+      attachSource(primaryUrl, false, label, fallbacks, curPos);
     };
     qRow.appendChild(btn);
 
     if (!started) {
       started = true;
-      dlBtn.href = f.proxyPlayUrl;
+      dlBtn.href = buildDownloadUrl(f);
+      dlBtn.setAttribute("download", buildDownloadFilename(f.resolution));
       dlBtn.style.display = "inline-flex";
-      attachSource(f.proxyPlayUrl, false, label, dashFallback, resumeAtSec || 0);
+      attachSource(primaryUrl, false, label, fallbacks, resumeAtSec || 0);
     }
   });
 
@@ -798,13 +856,13 @@ async function loadWatchEpisode(se, ep, isMovie = false, resumeAtSec = 0) {
       const curPos = document.getElementById("videoPlayer")?.currentTime || 0;
       document.querySelectorAll("#watchQualityRow .tool-btn").forEach((x) => x.classList.remove("active"));
       btn.classList.add("active");
-      attachSource(s.proxyPlayUrl, true, label, null, curPos);
+      attachSource(s.proxyPlayUrl, true, label, [], curPos);
     };
     qRow.appendChild(btn);
 
     if (!started) {
       started = true;
-      attachSource(s.proxyPlayUrl, true, label, null, resumeAtSec || 0);
+      attachSource(s.proxyPlayUrl, true, label, [], resumeAtSec || 0);
     }
   });
 
@@ -996,7 +1054,6 @@ window.addEventListener("keydown", (e) => {
     catBar.appendChild(pill);
   });
 
-  // Boot into current URL path (/home, /movies, /series, /anime, /info/..., /watch/...)
   const initialPath = window.location.pathname === "/" ? "/home" : window.location.pathname;
   if (window.location.pathname === "/") {
     window.history.replaceState({ path: "/home" }, "", "/home");
