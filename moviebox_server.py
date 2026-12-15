@@ -628,7 +628,7 @@ def get_episode_captions(subject_id: str, se: int = 1, ep: int = 1, request: Req
 
 
 @app.get("/api/proxy")
-def proxy_cdn(url: str, cookie: str = "", request: Request = None):
+def proxy_cdn(url: str, cookie: str = "", download: int = 0, filename: str = "KINOX_PRO.mp4", request: Request = None):
     target_url = unquote(url)
     cookie_val = unquote(cookie)
 
@@ -636,6 +636,23 @@ def proxy_cdn(url: str, cookie: str = "", request: Request = None):
     host = (urlparse(target_url).hostname or "").lower()
     if not any(host.endswith(sfx) for sfx in ALLOWED_CDN_SUFFIXES):
         raise HTTPException(status_code=403, detail="Blocked non-whitelisted upstream domain")
+
+    clean_path = target_url.split("?")[0].lower()
+    is_manifest_or_sub = clean_path.endswith((".mpd", ".srt", ".vtt"))
+
+    # Cap single video Range chunk to 4MB on Vercel so seeking & streaming never hit serverless timeouts
+    range_header = ""
+    if not download and not is_manifest_or_sub:
+        raw_range = request.headers.get("range", "") if request else ""
+        m = re.match(r"bytes=(\d+)-(\d*)", raw_range)
+        if m:
+            start_b = int(m.group(1))
+            end_b = int(m.group(2)) if m.group(2) else (start_b + 4 * 1024 * 1024 - 1)
+            if end_b - start_b > 4 * 1024 * 1024:
+                end_b = start_b + 4 * 1024 * 1024 - 1
+            range_header = f"bytes={start_b}-{end_b}"
+        else:
+            range_header = f"bytes=0-{4 * 1024 * 1024 - 1}"
 
     header_profiles = [
         {"User-Agent": "okhttp/4.12.0", "Accept": "*/*", "Accept-Encoding": "identity", "Connection": "keep-alive"},
@@ -649,13 +666,11 @@ def proxy_cdn(url: str, cookie: str = "", request: Request = None):
         req_headers = dict(base_headers)
         if cookie_val:
             req_headers["Cookie"] = cookie_val
-        if request and "range" in request.headers:
-            req_headers["Range"] = request.headers["range"]
-        elif not target_url.split("?")[0].endswith((".mpd", ".srt", ".vtt")):
-            req_headers["Range"] = "bytes=0-"
+        if range_header:
+            req_headers["Range"] = range_header
 
         try:
-            r = requests.get(target_url, headers=req_headers, stream=True, timeout=(10, 45))
+            r = requests.get(target_url, headers=req_headers, stream=True, timeout=(8, 25))
             last_status = r.status_code
             if r.status_code in (200, 206):
                 upstream = r
@@ -667,8 +682,6 @@ def proxy_cdn(url: str, cookie: str = "", request: Request = None):
 
     if upstream is None:
         raise HTTPException(status_code=last_status, detail=f"CDN rejected stream request (HTTP {last_status})")
-
-    clean_path = target_url.split("?")[0].lower()
 
     if clean_path.endswith(".srt"):
         srt_text = upstream.content.decode("utf-8", errors="replace")
@@ -704,9 +717,13 @@ def proxy_cdn(url: str, cookie: str = "", request: Request = None):
         if h in upstream.headers:
             resp_headers[h] = upstream.headers[h]
 
+    if download:
+        safe_name = re.sub(r'[^a-zA-Z0-9._ -]', '', filename).strip() or "KINOX_PRO.mp4"
+        if not safe_name.lower().endswith(".mp4"):
+            safe_name += ".mp4"
+        resp_headers["Content-Disposition"] = f'attachment; filename="{safe_name}"'
+
     return StreamingResponse(upstream.iter_content(chunk_size=131072), status_code=upstream.status_code, headers=resp_headers)
-
-
 @app.get("/")
 def serve_player():
     if os.path.exists("static/index.html"):
