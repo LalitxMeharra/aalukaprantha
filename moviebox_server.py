@@ -186,6 +186,9 @@ def mb_request(
 
 
 def ensure_token() -> str:
+    env_tok = os.getenv("MOVIEBOX_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
     now = time.time()
     if SESSION_STATE["token"] and now < SESSION_STATE["token_exp"]:
         return SESSION_STATE["token"]
@@ -326,7 +329,7 @@ def resolve_ugc_uploads(subject_id: str, se: int, ep: int, base_host: str) -> li
         raw_items = []
         if collection_id:
             page = 1
-            while page <= 10:
+            while page <= 15:
                 col_res = mb_request("GET", "/wefeed-mobile-bff/ugc/collection/download-list", params={"collectionId": collection_id, "page": page, "perPage": 50})
                 cdata = col_res.get("data") or {}
                 for it in cdata.get("items") or []:
@@ -335,7 +338,7 @@ def resolve_ugc_uploads(subject_id: str, se: int, ep: int, base_host: str) -> li
                 if raw_items or not (cdata.get("pager") or {}).get("hasMore"):
                     break
                 page += 1
-        elif ugc_video_id and se <= 1 and ep <= 1:
+        elif ugc_video_id and ugc_video_id != "0" and se <= 1 and ep <= 1:
             vid_res = mb_request("GET", "/wefeed-mobile-bff/ugc/video/download", params={"ugcVideoId": ugc_video_id})
             raw_items = (vid_res.get("data") or {}).get("items") or []
 
@@ -352,6 +355,7 @@ def resolve_ugc_uploads(subject_id: str, se: int, ep: int, base_host: str) -> li
                             "sizeBytes": str(r.get("size") or "0"),
                             "duration": it.get("duration"),
                             "source": "ugc",
+                            "url": u,
                             "directUrl": u,
                             "proxyPlayUrl": f"{base_host}/api/proxy?url={quote(u, safe='')}",
                         })
@@ -365,6 +369,7 @@ def resolve_ugc_uploads(subject_id: str, se: int, ep: int, base_host: str) -> li
                         "sizeBytes": str(it.get("size") or "0"),
                         "duration": it.get("duration"),
                         "source": "ugc",
+                        "url": u,
                         "directUrl": u,
                         "proxyPlayUrl": f"{base_host}/api/proxy?url={quote(u, safe='')}",
                     })
@@ -487,7 +492,6 @@ def get_full_detail(subject_id: str):
 
 @app.get("/api/play/{subject_id}")
 def get_playable_stream(subject_id: str, se: int = 1, ep: int = 1, request: Request = None):
-    # Movies often live at (se=0, ep=0) instead of (se=0, ep=1)
     pairs_to_try = [(se, ep)]
     if se == 0 and ep == 1:
         pairs_to_try.append((0, 0))
@@ -521,7 +525,6 @@ def get_playable_stream(subject_id: str, se: int = 1, ep: int = 1, request: Requ
             break
 
     if not best_data or not best_data.get("streams"):
-        # Return empty streams gracefully instead of crashing with 502 on region blocks
         return {"subjectId": subject_id, "se": se, "ep": ep, "streams": []}
 
     base_host = str(request.base_url).rstrip("/") if request else "http://127.0.0.1:8000"
@@ -530,11 +533,15 @@ def get_playable_stream(subject_id: str, se: int = 1, ep: int = 1, request: Requ
         raw_url = st.get("url", "")
         cookie = st.get("signCookie", "")
         proxy_url = f"{base_host}/api/proxy?url={quote(raw_url, safe='')}&cookie={quote(cookie, safe='')}"
+        dur = st.get("duration") or 0
+        is_preview = "/preview/" in raw_url or (0 < dur <= 900)
+        res_label = st.get("resolutions") or "AUTO"
         formatted.append({
             "streamId": str(st.get("id") or ""),
             "format": st.get("format"),
-            "resolutions": st.get("resolutions"),
-            "duration": st.get("duration"),
+            "resolutions": f"{res_label} • 15m Preview" if is_preview else res_label,
+            "duration": dur,
+            "isPreview": is_preview,
             "codec": st.get("codecName"),
             "proxyPlayUrl": proxy_url,
         })
@@ -545,7 +552,14 @@ def get_playable_stream(subject_id: str, se: int = 1, ep: int = 1, request: Requ
 @app.get("/api/downloads/{subject_id}")
 def get_direct_mp4_downloads(subject_id: str, se: int = 1, ep: int = 1, resolution: int = 1080, request: Request = None):
     base_host = str(request.base_url).rstrip("/") if request else "http://127.0.0.1:8000"
-    resolved_files, seen_urls = [], set()
+    resolved_files, seen_keys = [], set()
+
+    def add_file(item_dict: dict):
+        dedupe_key = (str(item_dict.get("resolution") or ""), str(item_dict.get("sizeBytes") or ""))
+        url_key = item_dict.get("directUrl") or ""
+        if url_key and dedupe_key not in seen_keys:
+            seen_keys.add(dedupe_key)
+            resolved_files.append(item_dict)
 
     pairs_to_try = [(se, ep)]
     if se == 0 and ep == 1:
@@ -553,46 +567,72 @@ def get_direct_mp4_downloads(subject_id: str, se: int = 1, ep: int = 1, resoluti
 
     for try_se, try_ep in pairs_to_try:
         for ugc_item in resolve_ugc_uploads(subject_id, try_se, try_ep, base_host):
-            if ugc_item["directUrl"] not in seen_urls:
-                seen_urls.add(ugc_item["directUrl"])
-                resolved_files.append(ugc_item)
+            add_file(ugc_item)
 
-        query_variants = [
-            {"subjectId": subject_id, "page": "1", "perPage": 10, "all": 0, "startPosition": 0, "endPosition": 10, "pagerMode": 0, "se": try_se, "epFrom": try_ep, "epTo": try_ep},
-            {"subjectId": subject_id, "page": "1", "perPage": 8, "all": 0, "startPosition": 1, "endPosition": 1, "pagerMode": 2, "resolution": resolution, "se": try_se, "epFrom": try_ep, "epTo": try_ep},
-        ]
-
-        for qparams in query_variants:
+        # Auto-paginate resource/v2 so Ep 11+, Season 2, Season 3+ are always found
+        for page_num in range(1, 31):
+            res = None
             for profile in VIEWER_PROFILES[:2]:
                 try:
-                    res = mb_request("GET", "/wefeed-mobile-bff/subject-api/resource/v2", params=qparams, viewer_addr=profile)
-                    for item in (res.get("data") or {}).get("list") or []:
-                        if not match_episode(item, try_se, try_ep):
-                            continue
-                        rid = str(item.get("resourceId") or "0")
-                        link = item.get("resourceLink") or ""
-                        size = item.get("size") or "0"
-                        if not is_valid_media_url(link) and rid != "0":
-                            pos_item = resolve_resource_position(subject_id, rid)
-                            if pos_item:
-                                link = pos_item.get("resourceLink") or ""
-                                size = pos_item.get("size") or size
-                        if is_valid_media_url(link) and link not in seen_urls:
-                            seen_urls.add(link)
-                            resolved_files.append({
-                                "se": try_se, "ep": try_ep,
-                                "resolution": item.get("resolution", resolution),
-                                "codec": item.get("codecName"),
-                                "sizeBytes": size,
-                                "duration": item.get("duration"),
-                                "source": "resource",
-                                "directUrl": link,
-                                "proxyPlayUrl": f"{base_host}/api/proxy?url={quote(link, safe='')}",
-                            })
-                    if resolved_files:
-                        break
+                    res = mb_request(
+                        "GET",
+                        "/wefeed-mobile-bff/subject-api/resource/v2",
+                        params={
+                            "subjectId": subject_id,
+                            "page": str(page_num),
+                            "perPage": 10,
+                            "all": 0,
+                            "startPosition": 0,
+                            "endPosition": 10,
+                            "pagerMode": 0,
+                            "se": try_se,
+                            "epFrom": try_ep,
+                            "epTo": try_ep,
+                        },
+                        viewer_addr=profile,
+                    )
+                    break
                 except Exception:
                     continue
+
+            if not res:
+                break
+
+            rdata = res.get("data") or {}
+            lst = rdata.get("list") or []
+            if not lst:
+                break
+
+            found_on_page = False
+            for item in lst:
+                if not match_episode(item, try_se, try_ep):
+                    continue
+                found_on_page = True
+                rid = str(item.get("resourceId") or "0")
+                link = item.get("resourceLink") or ""
+                size = str(item.get("size") or "0")
+                if not is_valid_media_url(link) and rid != "0":
+                    pos_item = resolve_resource_position(subject_id, rid)
+                    if pos_item:
+                        link = pos_item.get("resourceLink") or ""
+                        size = str(pos_item.get("size") or size)
+                if is_valid_media_url(link):
+                    add_file({
+                        "se": try_se, "ep": try_ep,
+                        "resolution": item.get("resolution", resolution),
+                        "codec": item.get("codecName"),
+                        "sizeBytes": size,
+                        "duration": item.get("duration"),
+                        "source": "resource",
+                        "url": link,
+                        "directUrl": link,
+                        "proxyPlayUrl": f"{base_host}/api/proxy?url={quote(link, safe='')}",
+                    })
+
+            has_more = bool((rdata.get("pager") or {}).get("hasMore"))
+            if (found_on_page and resolved_files) or not has_more:
+                break
+
         if resolved_files:
             break
 
@@ -630,9 +670,10 @@ def get_episode_captions(subject_id: str, se: int = 1, ep: int = 1, request: Req
         pass
 
     try:
+        est_page = str(max(1, ((ep - 1) // 10) + 1)) if se == 1 and ep > 10 else "1"
         r_res = mb_request(
             "GET", "/wefeed-mobile-bff/subject-api/resource/v2",
-            params={"subjectId": subject_id, "page": "1", "perPage": 8, "all": 0, "startPosition": 0, "endPosition": 8, "pagerMode": 0, "se": se, "epFrom": ep, "epTo": ep},
+            params={"subjectId": subject_id, "page": est_page, "perPage": 10, "all": 0, "startPosition": 0, "endPosition": 10, "pagerMode": 0, "se": se, "epFrom": ep, "epTo": ep},
             viewer_addr=IN_VIEWER_IP,
         )
         for it in (r_res.get("data") or {}).get("list") or []:
