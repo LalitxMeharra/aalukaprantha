@@ -17,7 +17,6 @@ from fastapi.staticfiles import StaticFiles
 
 app = FastAPI(title="KINOX // Universal Media Engine")
 
-# Security: Allow local dev & Vercel frontend domains
 ALLOWED_ORIGINS = os.getenv(
     "ALLOWED_ORIGINS",
     "http://127.0.0.1:8000,http://localhost:8000,https://*.vercel.app",
@@ -31,7 +30,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Security: Whitelisted upstream media CDN domains (SSRF protection)
 ALLOWED_CDN_SUFFIXES = (
     ".hakunaymatata.com",
     ".aoneroom.com",
@@ -48,6 +46,7 @@ HOSTS = [
 IN_VIEWER_IP = "117.224.0.10:443"
 
 VIEWER_PROFILES = [
+    IN_VIEWER_IP,         # IN
     "145.112.0.10:443",   # NL
     "53.128.0.10:443",    # DE
     "83.48.0.10:443",     # ES
@@ -66,7 +65,6 @@ SESSION_STATE = {
     "token_exp": 0,
 }
 
-# Mount static folder if present
 if os.path.isdir("static"):
     app.mount("/static", StaticFiles(directory="static"), name="static")
 
@@ -158,13 +156,16 @@ def mb_request(
 
         headers = {
             "Accept": accept,
+            "Accept-Language": "en-IN,en;q=0.9,hi;q=0.8",
             "User-Agent": "okhttp/4.12.0",
             "x-client-info": make_client_info(btag, sp_code=sp_code),
             "X-Client-Status": "0",
             "X-Client-Build": btag,
             "x-client-token": make_client_token(ts_ms),
             "x-tr-signature": build_signature(method, full_url, accept, content_type, body_bytes, ts_ms),
-            "x-forwarded-for": "unknown",
+            "X-Forwarded-For": "117.224.0.10",
+            "X-Real-IP": "117.224.0.10",
+            "CF-IPCountry": "IN",
         }
         if viewer_addr:
             headers["CloudFront-Viewer-Address"] = viewer_addr
@@ -334,7 +335,7 @@ def resolve_ugc_uploads(subject_id: str, se: int, ep: int, base_host: str) -> li
                 if raw_items or not (cdata.get("pager") or {}).get("hasMore"):
                     break
                 page += 1
-        elif ugc_video_id and se <= 1 and ep == 1:
+        elif ugc_video_id and se <= 1 and ep <= 1:
             vid_res = mb_request("GET", "/wefeed-mobile-bff/ugc/video/download", params={"ugcVideoId": ugc_video_id})
             raw_items = (vid_res.get("data") or {}).get("items") or []
 
@@ -486,26 +487,42 @@ def get_full_detail(subject_id: str):
 
 @app.get("/api/play/{subject_id}")
 def get_playable_stream(subject_id: str, se: int = 1, ep: int = 1, request: Request = None):
+    # Movies often live at (se=0, ep=0) instead of (se=0, ep=1)
+    pairs_to_try = [(se, ep)]
+    if se == 0 and ep == 1:
+        pairs_to_try.append((0, 0))
+    elif se == 0 and ep == 0:
+        pairs_to_try.append((0, 1))
+
     best_data = None
-    for profile in VIEWER_PROFILES:
-        res = mb_request(
-            "GET", "/wefeed-mobile-bff/subject-api/play-info/v2",
-            params={"subjectId": subject_id, "se": se, "ep": ep, "isVip": "true"},
-            viewer_addr=profile,
-        )
-        data = res.get("data") or {}
-        streams = data.get("streams") or []
-        if not streams:
-            continue
-        url = streams[0].get("url") or ""
-        if not is_valid_media_url(url):
-            continue
-        best_data = data
-        if "/preview/" not in url and "/low/" not in url and data.get("cdnThrottleLevel", 0) == 0:
+    used_se, used_ep = se, ep
+    for try_se, try_ep in pairs_to_try:
+        for profile in VIEWER_PROFILES:
+            try:
+                res = mb_request(
+                    "GET", "/wefeed-mobile-bff/subject-api/play-info/v2",
+                    params={"subjectId": subject_id, "se": try_se, "ep": try_ep, "isVip": "true"},
+                    viewer_addr=profile,
+                )
+            except Exception:
+                continue
+            data = res.get("data") or {}
+            streams = data.get("streams") or []
+            if not streams:
+                continue
+            url = streams[0].get("url") or ""
+            if not is_valid_media_url(url):
+                continue
+            best_data = data
+            used_se, used_ep = try_se, try_ep
+            if "/preview/" not in url and "/low/" not in url and data.get("cdnThrottleLevel", 0) == 0:
+                break
+        if best_data:
             break
 
     if not best_data or not best_data.get("streams"):
-        raise HTTPException(status_code=404, detail="No playable stream found")
+        # Return empty streams gracefully instead of crashing with 502 on region blocks
+        return {"subjectId": subject_id, "se": se, "ep": ep, "streams": []}
 
     base_host = str(request.base_url).rstrip("/") if request else "http://127.0.0.1:8000"
     formatted = []
@@ -522,7 +539,7 @@ def get_playable_stream(subject_id: str, se: int = 1, ep: int = 1, request: Requ
             "proxyPlayUrl": proxy_url,
         })
 
-    return {"subjectId": subject_id, "se": se, "ep": ep, "streams": formatted}
+    return {"subjectId": subject_id, "se": used_se, "ep": used_ep, "streams": formatted}
 
 
 @app.get("/api/downloads/{subject_id}")
@@ -530,47 +547,54 @@ def get_direct_mp4_downloads(subject_id: str, se: int = 1, ep: int = 1, resoluti
     base_host = str(request.base_url).rstrip("/") if request else "http://127.0.0.1:8000"
     resolved_files, seen_urls = [], set()
 
-    for ugc_item in resolve_ugc_uploads(subject_id, se, ep, base_host):
-        if ugc_item["directUrl"] not in seen_urls:
-            seen_urls.add(ugc_item["directUrl"])
-            resolved_files.append(ugc_item)
+    pairs_to_try = [(se, ep)]
+    if se == 0 and ep == 1:
+        pairs_to_try.append((0, 0))
 
-    query_variants = [
-        {"subjectId": subject_id, "page": "1", "perPage": 10, "all": 0, "startPosition": 0, "endPosition": 10, "pagerMode": 0, "se": se, "epFrom": ep, "epTo": ep},
-        {"subjectId": subject_id, "page": "1", "perPage": 8, "all": 0, "startPosition": 1, "endPosition": 1, "pagerMode": 2, "resolution": resolution, "se": se, "epFrom": ep, "epTo": ep},
-    ]
+    for try_se, try_ep in pairs_to_try:
+        for ugc_item in resolve_ugc_uploads(subject_id, try_se, try_ep, base_host):
+            if ugc_item["directUrl"] not in seen_urls:
+                seen_urls.add(ugc_item["directUrl"])
+                resolved_files.append(ugc_item)
 
-    for qparams in query_variants:
-        for profile in VIEWER_PROFILES[:2]:
-            try:
-                res = mb_request("GET", "/wefeed-mobile-bff/subject-api/resource/v2", params=qparams, viewer_addr=profile)
-                for item in (res.get("data") or {}).get("list") or []:
-                    if not match_episode(item, se, ep):
-                        continue
-                    rid = str(item.get("resourceId") or "0")
-                    link = item.get("resourceLink") or ""
-                    size = item.get("size") or "0"
-                    if not is_valid_media_url(link) and rid != "0":
-                        pos_item = resolve_resource_position(subject_id, rid)
-                        if pos_item:
-                            link = pos_item.get("resourceLink") or ""
-                            size = pos_item.get("size") or size
-                    if is_valid_media_url(link) and link not in seen_urls:
-                        seen_urls.add(link)
-                        resolved_files.append({
-                            "se": se, "ep": ep,
-                            "resolution": item.get("resolution", resolution),
-                            "codec": item.get("codecName"),
-                            "sizeBytes": size,
-                            "duration": item.get("duration"),
-                            "source": "resource",
-                            "directUrl": link,
-                            "proxyPlayUrl": f"{base_host}/api/proxy?url={quote(link, safe='')}",
-                        })
-                if resolved_files:
-                    break
-            except Exception:
-                continue
+        query_variants = [
+            {"subjectId": subject_id, "page": "1", "perPage": 10, "all": 0, "startPosition": 0, "endPosition": 10, "pagerMode": 0, "se": try_se, "epFrom": try_ep, "epTo": try_ep},
+            {"subjectId": subject_id, "page": "1", "perPage": 8, "all": 0, "startPosition": 1, "endPosition": 1, "pagerMode": 2, "resolution": resolution, "se": try_se, "epFrom": try_ep, "epTo": try_ep},
+        ]
+
+        for qparams in query_variants:
+            for profile in VIEWER_PROFILES[:2]:
+                try:
+                    res = mb_request("GET", "/wefeed-mobile-bff/subject-api/resource/v2", params=qparams, viewer_addr=profile)
+                    for item in (res.get("data") or {}).get("list") or []:
+                        if not match_episode(item, try_se, try_ep):
+                            continue
+                        rid = str(item.get("resourceId") or "0")
+                        link = item.get("resourceLink") or ""
+                        size = item.get("size") or "0"
+                        if not is_valid_media_url(link) and rid != "0":
+                            pos_item = resolve_resource_position(subject_id, rid)
+                            if pos_item:
+                                link = pos_item.get("resourceLink") or ""
+                                size = pos_item.get("size") or size
+                        if is_valid_media_url(link) and link not in seen_urls:
+                            seen_urls.add(link)
+                            resolved_files.append({
+                                "se": try_se, "ep": try_ep,
+                                "resolution": item.get("resolution", resolution),
+                                "codec": item.get("codecName"),
+                                "sizeBytes": size,
+                                "duration": item.get("duration"),
+                                "source": "resource",
+                                "directUrl": link,
+                                "proxyPlayUrl": f"{base_host}/api/proxy?url={quote(link, safe='')}",
+                            })
+                    if resolved_files:
+                        break
+                except Exception:
+                    continue
+        if resolved_files:
+            break
 
     return {"subjectId": subject_id, "se": se, "ep": ep, "count": len(resolved_files), "files": resolved_files}
 
@@ -597,7 +621,7 @@ def get_episode_captions(subject_id: str, se: int = 1, ep: int = 1, request: Req
                 })
 
     try:
-        play_res = mb_request("GET", "/wefeed-mobile-bff/subject-api/play-info/v2", params={"subjectId": subject_id, "se": se, "ep": ep, "isVip": "true"}, viewer_addr="145.112.0.10:443")
+        play_res = mb_request("GET", "/wefeed-mobile-bff/subject-api/play-info/v2", params={"subjectId": subject_id, "se": se, "ep": ep, "isVip": "true"}, viewer_addr=IN_VIEWER_IP)
         streams = (play_res.get("data") or {}).get("streams") or []
         if streams and streams[0].get("id"):
             sc_res = mb_request("GET", "/wefeed-mobile-bff/subject-api/get-stream-captions", params={"streamId": str(streams[0]["id"]), "subjectId": subject_id})
@@ -609,7 +633,7 @@ def get_episode_captions(subject_id: str, se: int = 1, ep: int = 1, request: Req
         r_res = mb_request(
             "GET", "/wefeed-mobile-bff/subject-api/resource/v2",
             params={"subjectId": subject_id, "page": "1", "perPage": 8, "all": 0, "startPosition": 0, "endPosition": 8, "pagerMode": 0, "se": se, "epFrom": ep, "epTo": ep},
-            viewer_addr="145.112.0.10:443",
+            viewer_addr=IN_VIEWER_IP,
         )
         for it in (r_res.get("data") or {}).get("list") or []:
             if not match_episode(it, se, ep):
@@ -632,7 +656,6 @@ def proxy_cdn(url: str, cookie: str = "", download: int = 0, filename: str = "KI
     target_url = unquote(url)
     cookie_val = unquote(cookie)
 
-    # SSRF Guard: Only allow whitelisted MovieBox CDN hosts
     host = (urlparse(target_url).hostname or "").lower()
     if not any(host.endswith(sfx) for sfx in ALLOWED_CDN_SUFFIXES):
         raise HTTPException(status_code=403, detail="Blocked non-whitelisted upstream domain")
@@ -640,7 +663,6 @@ def proxy_cdn(url: str, cookie: str = "", download: int = 0, filename: str = "KI
     clean_path = target_url.split("?")[0].lower()
     is_manifest_or_sub = clean_path.endswith((".mpd", ".srt", ".vtt"))
 
-    # Cap single video Range chunk to 4MB on Vercel so seeking & streaming never hit serverless timeouts
     range_header = ""
     if not download and not is_manifest_or_sub:
         raw_range = request.headers.get("range", "") if request else ""
@@ -724,20 +746,22 @@ def proxy_cdn(url: str, cookie: str = "", download: int = 0, filename: str = "KI
         resp_headers["Content-Disposition"] = f'attachment; filename="{safe_name}"'
 
     return StreamingResponse(upstream.iter_content(chunk_size=131072), status_code=upstream.status_code, headers=resp_headers)
+
+
 @app.get("/")
 def serve_player():
     if os.path.exists("static/index.html"):
         return FileResponse("static/index.html")
     return FileResponse("index.html")
 
-from fastapi import APIRouter
 
-# Mirror all /api/* routes at root /* as well so Vercel rewrites never 404
 for route in list(app.routes):
     if hasattr(route, "path") and route.path.startswith("/api/"):
-        alt_path = route.path[4:]  # "/api/home" -> "/home"
+        alt_path = route.path[4:]
         app.add_api_route(alt_path, route.endpoint, methods=list(route.methods))
+
 if __name__ == "__main__":
     import uvicorn
     port = int(os.getenv("PORT", "8000"))
     uvicorn.run(app, host="0.0.0.0", port=port)
+    
